@@ -68,6 +68,7 @@ final class SystemBridge {
         result.voltageMv = intValue(props["Voltage"]) ?? 0
         result.instantAmperageMa = signed32IntValue(props["InstantAmperage"]) ?? 0
         result.cycleCount = intValue(props["CycleCount"]) ?? 0
+        result.powerSourceKnown = boolValue(props["ExternalConnected"]) != nil
         result.externalConnected = boolValue(props["ExternalConnected"]) ?? false
         result.isCharging = boolValue(props["IsCharging"]) ?? false
         result.fullyCharged = boolValue(props["FullyCharged"]) ?? false
@@ -122,6 +123,37 @@ final class SystemBridge {
 
     // MARK: - 散热与 CPU/GPU 遥测读取（纯 sysctlbyname）
 
+    private var pldReader = PLDReader()
+    private var batteryGPU = BatteryGPU()
+
+    var gpuNeedsRestore: Bool { batteryGPU.needsRestore }
+
+    func applyBatteryGPU(_ enabled: Bool) -> String {
+        if isDemoMode { return "演示模式" }
+        return batteryGPU.update(onBattery: enabled, read: readSysctlInt, write: writeSysctlInt)
+    }
+
+    func captureCounters() -> [String] {
+        func field(_ line: String, _ key: String) -> String {
+            let token = line.split(separator: " ").first { $0.hasPrefix(key + "=") }
+            return token.flatMap { UInt64($0.dropFirst(key.count + 1)) }.map(String.init) ?? ""
+        }
+        guard !isDemoMode else { return Array(repeating: "", count: 5) }
+        let vpu = readSysctlString("debug.x1e_vpu_status") ?? ""
+        let idle = readSysctlString("machdep.x1e_cluster_idle") ?? ""
+        var result = [field(vpu, "enc"), field(vpu, "dec"), field(idle, "enabled"), "", ""]
+        if let display = matchingService(named: "AppleParavirtDisplay") {
+            defer { IOObjectRelease(display) }
+            let hz = IORegistryEntryCreateCFProperty(display, "X1EDpuPanelMilliHz" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+            let oled = IORegistryEntryCreateCFProperty(display, "X1EOledBrightness" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+            result[3] = (hz as? NSNumber)?.stringValue ?? ""
+            result[4] = field(oled as? String ?? "", "pct")
+        }
+        return result
+    }
+
+    func resetPLD() { pldReader = PLDReader() }
+
     func readThermalTelemetry() -> ThermalTelemetry {
         if isDemoMode {
             return makeDemoThermalTelemetry()
@@ -155,19 +187,26 @@ final class SystemBridge {
         t.gpuOppLock = Int(readSysctlInt("debug.x1e_gpu_opp_lock") ?? 0)
         t.gpuSlumberMode = Int(readSysctlInt("debug.x1e_gpu_slumber") ?? 0)
 
-        // 自动探测未来内核可能新增的硬件 CPU/SoC 功率节点（单位 mW）
+        t.idle = IdleStatus(readSysctlString("machdep.x1e_idle") ?? "")
+        if let raw = readSysctlString("debug.x1e_memlat_status") {
+            t.memoryRequests = raw.split(separator: " ").filter {
+                $0.hasPrefix("ddr=[") || $0.hasPrefix("llcc=[")
+            }.joined(separator: " ")
+        }
         t.hardwareCpuPowerMw = readHardwareCpuPowerMw()
 
         return t
     }
 
     /// 探测内核是否暴露硬件级 CPU 功率（mW）
+    func nextPLD() -> PLDSample? {
+        guard !isDemoMode, let line = readSysctlString("debug.x1e_power") else { return nil }
+        return pldReader.next(line)
+    }
+
     func readHardwareCpuPowerMw() -> Int? {
         if let cpuMw = readSysctlInt("debug.x1e_cpu_power_mw"), cpuMw > 0 {
             return Int(cpuMw)
-        }
-        if let socMw = readSysctlInt("debug.x1e_soc_power_mw"), socMw > 0 {
-            return Int(socMw)
         }
         return nil
     }
@@ -400,13 +439,14 @@ final class SystemBridge {
         let sysBattLine = power.batterySystemWatts.map { String(format: "%.2f W", $0) } ?? "不适用（外接电源）"
 
         return """
-        === X1EControlBar v1.4.0 诊断快照 (\(ts)) ===
+        === X1EControlBar v1.5.0 诊断快照 (\(ts)) ===
         [CPU 实时功率与曲线]
         功率来源: \(power.source.rawValue)\(power.batteryClamped ? "（已按离电整机功耗自校验）" : "")
-        当前 CPU 功率: \(String(format: "%.2f", power.totalWatts)) W（动态 \(String(format: "%.2f", power.dynamicWatts)) W + 静态漏电 \(String(format: "%.2f", power.staticWatts)) W）
+        当前 CPU 功率: \(String(format: "%.2f", power.totalWatts)) W
         三簇功率分解: c0 \(String(format: "%.2f", power.clusterWatts[0])) W | c1 \(String(format: "%.2f", power.clusterWatts[1])) W | c2 \(String(format: "%.2f", power.clusterWatts[2])) W
         窗口统计: 均值 \(String(format: "%.2f", powerStats.averageWatts)) W | 峰值 \(String(format: "%.2f", powerStats.peakWatts)) W | 样本数 \(powerStats.sampleCount)
-        离电整机参考功耗: \(sysBattLine)
+        PSCI \(t.idle.state) \(t.idle.status) ok=\(t.idle.ok) err=\(t.idle.errors)
+        整机 (\(power.pld?.window ?? "电池")): \(sysBattLine)
 
         [电池状态]
         电量: \(b.percent)% (\(b.currentCapMah)/\(b.maxCapMah) mAh, 设计 \(b.designCapMah) mAh, 健康 \(b.healthPercent)%, 循环 \(b.cycleCount))
@@ -592,10 +632,11 @@ final class SystemBridge {
     }
 
     private func readSysctlString(_ name: String) -> String? {
-        var size: Int = 0
-        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        // 动态计数可能在查询长度后增长，按内核输出上界一次读取。
+        var size = 4096
         var buf = [CChar](repeating: 0, count: size)
         guard sysctlbyname(name, &buf, &size, nil, 0) == 0 else { return nil }
+        guard size > 0, size <= buf.count, buf[size - 1] == 0 else { return nil }
         return String(cString: buf)
     }
 

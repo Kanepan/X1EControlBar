@@ -110,7 +110,7 @@ do {
     let est = CpuPowerEstimator()
     let batt = makeBattery(external: true)
     let now = Date()
-    for i in 0..<400 {
+    for i in 0..<1900 {
         let util = (i % 50 == 0) ? 90 : 15
         est.recordSample(
             thermal: makeThermal(mhz: 1670, tempC: 48),
@@ -119,7 +119,7 @@ do {
             timestamp: now.addingTimeInterval(Double(i))
         )
     }
-    assertTrue(est.history.count == CpuPowerEstimator.maxHistoryCount, "环形缓冲上限应锁定 300，实际 \(est.history.count)")
+    assertTrue(est.history.count == CpuPowerEstimator.maxHistoryCount, "环形缓冲上限应锁定 1800，实际 \(est.history.count)")
     let s1m = est.samples(for: .oneMinute)
     let s5m = est.samples(for: .fiveMinutes)
     assertTrue(s1m.count == 60, "1分钟切片应为 60 点，实际 \(s1m.count)")

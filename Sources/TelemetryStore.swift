@@ -3,6 +3,8 @@ import Foundation
 
 /// SwiftUI 仪表盘操作回调协议（与 AppController 解耦）
 protocol DashboardActionDelegate: AnyObject {
+    func selectYogaMode(_ mode: YogaMode)
+    func capturePower(minutes: Int)
     func handleSelectBatteryPreset(_ preset: BatteryLimitPreset)
     func handleSelectThermalProfile(_ profile: ThermalProfilePreset)
     func handleSelectEcFanMode(_ mode: EcFanMode)
@@ -31,6 +33,10 @@ final class TelemetryStore: ObservableObject {
     /// 界面可见性标志（Popover 打开或悬浮窗可见时为 true）
     var isUIVisible: Bool = false
 
+    @Published var mode = YogaMode.smart
+    @Published var policy = ""
+    @Published var captureStatus = ""
+    @Published var recording = false
     @Published var battery = BatteryTelemetry()
     @Published var thermal = ThermalTelemetry()
     @Published var cpuSnapshot = CpuLoadSnapshot()

@@ -13,6 +13,7 @@ struct BatteryTelemetry {
     var instantAmperageMa: Int = 0
     var averageCurrentMa: Int = 0
     var batteryTempC: Double = 0
+    var powerSourceKnown = false
     var externalConnected: Bool = false
     var isCharging: Bool = false
     var fullyCharged: Bool = false
@@ -129,7 +130,10 @@ struct ThermalTelemetry {
     var gpuDcvsTarget: Int = 50
     var gpuOppLock: Int = 0
 
-    /// 硬件直出 CPU 功率（mW，若未来内核暴露 debug.x1e_cpu_power_mw 时自动填充）
+    var pld: PLDSample?
+    var idle = IdleStatus()
+    var memoryRequests = ""
+    var counters = [String](repeating: "", count: 5)
     var hardwareCpuPowerMw: Int? = nil
 }
 
@@ -156,6 +160,7 @@ struct CpuPowerSnapshot {
     var dynamicWatts: Double = 0
     var staticWatts: Double = 0
     var clusterWatts: [Double] = [0, 0, 0]
+    var pld: PLDSample?
     var batterySystemWatts: Double? = nil
     var source: CpuPowerSource = .x1ePhysicsModel
     var batteryClamped: Bool = false
@@ -176,6 +181,7 @@ struct PowerHistorySample: Identifiable {
 enum PowerHistoryWindow: Int, CaseIterable, Identifiable {
     case oneMinute = 60
     case fiveMinutes = 300
+    case thirtyMinutes = 1800
 
     var id: Int { rawValue }
 
@@ -183,6 +189,7 @@ enum PowerHistoryWindow: Int, CaseIterable, Identifiable {
         switch self {
         case .oneMinute: return "1分钟"
         case .fiveMinutes: return "5分钟"
+        case .thirtyMinutes: return "30分钟"
         }
     }
 }
@@ -260,7 +267,7 @@ enum ThermalProfilePreset: String, CaseIterable, Identifiable {
 
     var shortTitle: String {
         switch self {
-        case .autoQuiet: return "智能自适应"
+        case .autoQuiet: return "旧版三档"
         case .quiet: return "极静办公"
         case .balanced: return "均衡省电"
         case .stock: return "原厂默认"
@@ -287,7 +294,7 @@ enum ThermalProfilePreset: String, CaseIterable, Identifiable {
 
     var displayTitle: String {
         switch self {
-        case .autoQuiet: return "智能自适应（自动静音 1.67G ⇄ 爆发 3.42G + 协同温控）"
+        case .autoQuiet: return "旧版三档（自动静音 1.67G ⇄ 爆发 3.42G + 协同温控）"
         case .quiet: return "极静办公（定频 1.67GHz + EC quiet55 静音档）"
         case .balanced: return "均衡省电（敏捷调度 + EC 原厂均衡档）"
         case .stock: return "原厂默认（恢复开机全速 + EC 原厂性能档）"
@@ -420,7 +427,7 @@ enum StatusBarDisplayStyle: String, CaseIterable, Identifiable {
     var shortTitle: String {
         switch self {
         case .compact: return "标准"
-        case .withCpuPower: return "含 CPU 功率"
+        case .withCpuPower: return "整机与 CPU"
         case .withCurrent: return "详细电流"
         case .minimal: return "极简"
         }
@@ -429,7 +436,7 @@ enum StatusBarDisplayStyle: String, CaseIterable, Identifiable {
     var displayTitle: String {
         switch self {
         case .compact: return "标准（电量 · 温度 · 风扇转速）"
-        case .withCpuPower: return "含功率（电量 · CPU 功率W · 温度 · 风扇）"
+        case .withCpuPower: return "含功率（电量 · 整机与 CPU 功率 · 温度 · 风扇）"
         case .withCurrent: return "详细（电量 · 电流mA · 温度 · 风扇转速）"
         case .minimal: return "极简（仅电量与限充标记）"
         }

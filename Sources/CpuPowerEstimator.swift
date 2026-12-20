@@ -2,8 +2,8 @@ import Foundation
 
 /// CPU 实时功率采集与物理估算引擎（硬件直出优先 + X1E-78-100 动态/漏电模型 + 环形历史缓冲）
 final class CpuPowerEstimator {
-    /// 历史样本最大容量（5 分钟 @ 1Hz）
-    static let maxHistoryCount: Int = 300
+    /// 历史样本最大容量（30 分钟 @ 1Hz）
+    static let maxHistoryCount: Int = 1800
 
     /// Qualcomm Snapdragon X1E-78-100（13 档 OPP）分段归一化电压表 (MHz, V_norm)
     private static let oppVoltageTable: [(mhz: Double, vNorm: Double)] = [
@@ -92,7 +92,11 @@ final class CpuPowerEstimator {
         cpuSnapshot: CpuLoadSnapshot,
         isDemoMode: Bool = false
     ) -> CpuPowerSnapshot {
-        let sysDischargeW = battery.dischargeSystemWatts
+        let sysDischargeW = thermal.pld?.systemW ?? battery.dischargeSystemWatts
+        if let pld = thermal.pld, let clusters = pld.clusterW {
+            return CpuPowerSnapshot(totalWatts: clusters.reduce(0, +), clusterWatts: clusters,
+                                    pld: pld, batterySystemWatts: pld.systemW, source: .hardwareSysctl)
+        }
 
         // 1. 最高优先级：如果内核暴露了硬件实测 CPU 功率 sysctl（mW）且有效，直接使用
         if let hwMw = thermal.hardwareCpuPowerMw, hwMw > 0 {
@@ -103,7 +107,7 @@ final class CpuPowerEstimator {
                 dynamicWatts: max(0, totalW.total - Self.baseStaticWatts),
                 staticWatts: min(totalW.total, Self.baseStaticWatts),
                 clusterWatts: totalW.clusters,
-                batterySystemWatts: sysDischargeW,
+                pld: thermal.pld, batterySystemWatts: sysDischargeW,
                 source: isDemoMode ? .demoSimulated : .hardwareSysctl,
                 batteryClamped: false
             )
@@ -179,7 +183,7 @@ final class CpuPowerEstimator {
             dynamicWatts: max(0.0, smoothed.total - finalStatic),
             staticWatts: max(0.0, finalStatic),
             clusterWatts: smoothed.clusters,
-            batterySystemWatts: sysDischargeW,
+            pld: thermal.pld, batterySystemWatts: sysDischargeW,
             source: isDemoMode ? .demoSimulated : .x1ePhysicsModel,
             batteryClamped: clamped
         )

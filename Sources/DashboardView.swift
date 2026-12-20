@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// X1EControlBar v1.4.0 现代化控制面板主视图（同时适配菜单栏 Popover 与独立悬浮窗）
+/// X1EControlBar v1.5.0 现代化控制面板主视图（同时适配菜单栏 Popover 与独立悬浮窗）
 struct DashboardView: View {
     @ObservedObject var store: TelemetryStore
     var useScrollView: Bool = true
@@ -61,9 +61,10 @@ struct DashboardView: View {
                 errorBanner(message: errorMsg)
             }
 
+            YogaPowerCard(store: store)
             PowerCurveView(store: store)
-            thermalControlCard
-            batteryControlCard
+            if store.mode == .manual { thermalControlCard }
+            batteryControlCard.disabled(store.mode != .manual)
             advancedDrawerCard
         }
         .padding(.horizontal, 12)
@@ -91,7 +92,7 @@ struct DashboardView: View {
                 HStack(spacing: 5) {
                     Text("Yoga Slim 7x 控制台")
                         .font(.system(size: 13.5, weight: .bold))
-                    Text("v1.4")
+                    Text("v1.5")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 5)
@@ -106,7 +107,7 @@ struct DashboardView: View {
                             .background(Capsule().fill(Color.orange.opacity(0.16)))
                     }
                 }
-                Text(store.isAutoQuietActive ? store.autoStage.rawValue : "手动调频模式")
+                Text(store.isAutoQuietActive ? store.autoStage.rawValue : store.mode.rawValue)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
             }
@@ -543,70 +544,72 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 9) {
                 Divider().opacity(0.4).padding(.top, 4)
 
-                // 内核调试开关
-                tuningToggleRow(
-                    title: "[实验] 开启 GPU Slumber 空闲休眠",
-                    isOn: store.thermal.gpuSlumberMode > 0
-                ) { store.actionDelegate?.handleToggleGpuSlumber() }
+                if store.mode == .manual {
+                    // 内核调试开关
+                    tuningToggleRow(
+                        title: "[实验] 开启 GPU Slumber 空闲休眠",
+                        isOn: store.thermal.gpuSlumberMode > 0
+                    ) { store.actionDelegate?.handleToggleGpuSlumber() }
 
-                tuningToggleRow(
-                    title: "关闭键鼠瞬时 Boost (input_boost=0)",
-                    isOn: store.thermal.inputBoost == 0
-                ) { store.actionDelegate?.handleToggleInputBoostOff() }
+                    tuningToggleRow(
+                        title: "关闭键鼠瞬时 Boost (input_boost=0)",
+                        isOn: store.thermal.inputBoost == 0
+                    ) { store.actionDelegate?.handleToggleInputBoostOff() }
 
-                tuningToggleRow(
-                    title: "关闭 DDR 带宽强制下限 (ddr_bw_floor=0)",
-                    isOn: store.thermal.ddrBwFloor == 0
-                ) { store.actionDelegate?.handleToggleDdrFloorOff() }
+                    tuningToggleRow(
+                        title: "关闭 DDR 带宽强制下限 (ddr_bw_floor=0)",
+                        isOn: store.thermal.ddrBwFloor == 0
+                    ) { store.actionDelegate?.handleToggleDdrFloorOff() }
 
-                // CPU 调度与定频
-                HStack {
-                    Text("CPU 调度 / 定频")
-                        .font(.system(size: 11, weight: .medium))
-                    Spacer()
-                    Picker("", selection: Binding(
-                        get: { currentCpuModeTag() },
-                        set: { store.actionDelegate?.handleSelectCpuMode(tag: $0) }
-                    )) {
-                        ForEach(Self.cpuModeOptions, id: \.tag) { opt in
-                            Text(opt.title).tag(opt.tag)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .controlSize(.small)
-                    .frame(maxWidth: 195)
-                }
-
-                // SoC 软温控墙
-                HStack {
-                    Text("SoC 软温控墙")
-                        .font(.system(size: 11, weight: .medium))
-                    Spacer()
-                    HStack(spacing: 4) {
-                        ForEach(Self.thermalLimitOptions, id: \.self) { temp in
-                            let selected = (store.thermal.thermalLimitC == temp)
-                            Button {
-                                store.actionDelegate?.handleSelectThermalLimitC(temp)
-                            } label: {
-                                Text("\(temp)°C")
-                                    .font(.system(size: 10, weight: selected ? .semibold : .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(selected ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.05))
-                                    )
+                    // CPU 调度与定频
+                    HStack {
+                        Text("CPU 调度 / 定频")
+                            .font(.system(size: 11, weight: .medium))
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { currentCpuModeTag() },
+                            set: { store.actionDelegate?.handleSelectCpuMode(tag: $0) }
+                        )) {
+                            ForEach(Self.cpuModeOptions, id: \.tag) { opt in
+                                Text(opt.title).tag(opt.tag)
                             }
-                            .buttonStyle(.plain)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .controlSize(.small)
+                        .frame(maxWidth: 195)
+                    }
+
+                    // SoC 软温控墙
+                    HStack {
+                        Text("SoC 软温控墙")
+                            .font(.system(size: 11, weight: .medium))
+                        Spacer()
+                        HStack(spacing: 4) {
+                            ForEach(Self.thermalLimitOptions, id: \.self) { temp in
+                                let selected = (store.thermal.thermalLimitC == temp)
+                                Button {
+                                    store.actionDelegate?.handleSelectThermalLimitC(temp)
+                                } label: {
+                                    Text("\(temp)°C")
+                                        .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(selected ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.05))
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
+
+                    Divider().opacity(0.4)
+
                 }
-
-                Divider().opacity(0.4)
-
                 // 菜单栏显示样式与系统偏好
                 HStack {
                     Text("菜单栏显示样式")
@@ -629,7 +632,7 @@ struct DashboardView: View {
                 tuningToggleRow(
                     title: "启动与唤醒自动恢复上次策略",
                     isOn: store.autoRestoreOnLaunch
-                ) { store.actionDelegate?.handleToggleAutoRestore() }
+                ) { store.actionDelegate?.handleToggleAutoRestore() }.disabled(store.mode != .manual)
 
                 tuningToggleRow(
                     title: "登录时自动启动",
@@ -780,5 +783,71 @@ struct DashboardView: View {
         if w > 0.05 { return String(format: "+%.1fW", w) }
         if w < -0.05 { return String(format: "%.1fW", w) }
         return "0.0W"
+    }
+}
+
+private struct YogaPowerCard: View {
+    @ObservedObject var store: TelemetryStore
+    @State private var minutes = 5
+
+    private func watts(_ mw: Int?) -> String {
+        guard let mw, mw >= 0 else { return "—" }
+        return String(format: "%.2f W", Double(mw) / 1000)
+    }
+
+    var body: some View {
+        let t = store.thermal
+        let rail = store.cpuPower.pld
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("策略", selection: Binding(get: { store.mode }, set: { store.actionDelegate?.selectYogaMode($0) })) {
+                ForEach(YogaMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            Text(store.policy).foregroundStyle(.secondary)
+            if store.mode == .smart && t.cpufreqGov != 3 {
+                Button("恢复内核动态调频（gov=3）") {
+                    store.actionDelegate?.handleSelectCpuMode(tag: -3)
+                }
+            }
+            if store.mode == .smart && t.cpufreqGov == 3 {
+                Text("内核动态调频 · Yoga 最低档 710.4 MHz").foregroundStyle(.secondary)
+            }
+            HStack {
+                VStack(alignment: .leading) {
+                    Text("整机 · PLD").foregroundStyle(.secondary)
+                    Text(watts(rail?.system)).font(.title.bold()).foregroundStyle(.teal)
+                }
+                Spacer()
+                VStack(alignment: .trailing) {
+                    Text("USB 输入  \(watts(rail?.usbIn))")
+                    Text("USB 输出  \(watts(rail?.usbOut))")
+                    Text(rail?.window ?? "等待有效样本").foregroundStyle(.secondary)
+                }
+            }
+            if let rail, let clusters = rail.clusterW {
+                Text(String(format: "整机减 CPU  %.2f W   ·   GPU 功率未验证", rail.systemW - clusters.reduce(0, +)))
+            }
+            Divider()
+            Text("PSCI  \(t.idle.state)  ·  \(t.idle.status)     成功 \(t.idle.ok)   错误 \(t.idle.errors)")
+                .help("启动时选定的空闲请求值，调用成功不代表硬件驻留时间")
+            Text("CPU  \(t.c0Mhz) / \(t.c1Mhz) / \(t.c2Mhz) MHz   ·   gov=\(t.cpufreqGov)")
+            Text("GPU  \(t.gpuCurMhz) MHz    " + (t.tsensValid ? String(format: "%.1f°C", t.gpuTempC) : "—"))
+            if t.tsensValid {
+                Text(String(format: "CPU 温度  %.1f / %.1f / %.1f °C", t.c0TempC, t.c1TempC, t.c2TempC))
+            }
+            if !t.memoryRequests.isEmpty {
+                Text("带宽请求  " + t.memoryRequests).foregroundStyle(.secondary).lineLimit(2)
+            }
+            HStack {
+                Picker("时长", selection: $minutes) {
+                    ForEach([3, 5, 10], id: \.self) { Text("\($0) 分钟").tag($0) }
+                }.labelsHidden().pickerStyle(.segmented).disabled(store.recording)
+                Button(store.recording ? "结束并保存" : "采集 CSV") {
+                    store.actionDelegate?.capturePower(minutes: minutes)
+                }
+            }
+            if !store.captureStatus.isEmpty { Text(store.captureStatus).foregroundStyle(.secondary) }
+        }
+        .font(.system(size: 11, weight: .medium)).monospacedDigit()
+        .padding(12).background(.teal.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
     }
 }

@@ -1,4 +1,25 @@
-# X1EControlBar v1.4.0
+# X1EControlBar 1.5.0 · Yoga 7x
+
+适用于 Snapdragon X1E Yoga 83ED 定制内核。通过 `bash build.sh` 构建本地签名应用。使用 `bash Tests/check.sh` 运行估算器回归和 Yoga 数据、策略测试。
+
+## 电源管理
+
+- 首次默认「智能」。原版已经保存的定频、风扇、限充预设仅在手动模式启用自动恢复后使用。智能模式使用内核 gov=3 三簇动态调频，允许硬件在空闲时降至 710.4 MHz。保留 90 Hz、输入加速、计算加速、DDR 和温控设置。
+- 离电且 GPU 未锁频时，临时取消动画最低档，将翻帧最低档上限设为 3，目标利用率至少 75%。只在供电变化或模式切换时写入并读回。接电、进入睡眠、切换模式或正常退出时还原应用改过且仍由它管理的 GPU 参数。强制退出或系统崩溃可能来不及还原。
+- 「仅监控」适合建立基线。「手动」保留原版控制。手动写入的定频、风扇、限充不会随模式切换撤销。手动定频后可在智能卡片点「恢复内核动态调频」切回 gov=3。
+- `machdep.x1e_idle` 显示 PSCI 请求和累计错误。0x4 与 0x4000000 是不同的启动参数。应用不写 EFI，不能在运行中切换 PSCI。成功次数不能换算成深睡时长。
+
+## 功耗读数
+
+- `debug.x1e_power` 提供 PLD SYS、三个 CPU 集群、GPU 原始值、USB 输入和输出。首帧建立基准，优先使用时间戳前进的 ms1000，其次 ms100。暂停更新时不会重复使用旧值。
+- 整机曲线优先显示 SYS，无有效数据时离电可用电池放电功率。CPU 优先累加三个有效集群，其次 CPU 专用功率接口，最后才用模型。SoC 总功率不作为 CPU。GPU 通道在负载下也曾持续为零，CSV 仅供诊断。
+- 在同一画面和亮度下分别选仅监控、智能、仅监控，各采集 5 分钟。选择 CSV 路径后可收起面板。按每秒一个样本计，睡眠或正常退出提前保存。仅比较相同供电状态、相同 PSCI 参数下的有效 SYS 均值，检查 window 和 stamp。USB 输入、SYS 与 CPU 有重叠，不可相加。
+- 演示模式 `build/X1EControlBar.app/Contents/MacOS/X1EControlBar --demo --open-window` 使用模拟数据。
+
+---
+
+
+## 上游 v1.4.0 历史说明（以下为原版功能，安装及运行以本文顶部为准）
 
 **Lenovo Yoga Slim 7x (14Q8X9 / `83ED` · Snapdragon `X1E-78-100`) 原生 macOS 菜单栏电池、散热与 CPU 实时功率控制台**
 
@@ -20,7 +41,7 @@
 
 ### 2. CPU 实时功率与动态曲线
 - **双层功率采集引擎（诚实标注来源）**：
-  - **硬件优先探测**：自动检测内核 `debug.x1e_cpu_power_mw` / `debug.x1e_soc_power_mw`，若未来内核提供硬件直出功率则无缝切换并标注 **`硬件实测`**；
+  - **硬件优先探测**：自动检测内核 `debug.x1e_cpu_power_mw`，若未来内核提供硬件直出功率则无缝切换并标注 **`硬件实测`**；
   - **X1E-78-100 物理功耗模型**：基于 13 档 OPP（`710.4 ~ 3417.6 MHz`）电压-频率 $V(f)^2 \cdot f \cdot u$ 动态功耗 + TSENS 温度静态漏电模型，结合 `host_processor_info` 12 核真实忙率实时估算，离电时结合电池端实测整机放电功率做物理上界自校验，清晰标注 **`X1E 估算`**；
 - **原生 `Canvas` 实时曲线图**：平滑贝塞尔渐变面积曲线（按功率区间自动过渡青蓝 / 琥珀 / 珊瑚红）、末尾脉冲光点、`1分钟 / 5分钟` 时间窗切换、均值/峰值统计、离电整机实测功耗虚线对比、鼠标悬停时间点准星读数以及 `C0 / C1 / C2` 三簇功率与频点分解；
 - **菜单栏功率直显**：新增 `含 CPU 功率` 菜单栏显示样式（`电量 · CPU 功率W · 温度 · 风扇`）。
@@ -64,6 +85,7 @@ X1E_DEMO_MODE=1 build-x86_64/X1EControlBar.app/Contents/MacOS/X1EControlBar --de
 ### 运行 CPU 功耗模型单元测试
 ```bash
 swiftc -O -swift-version 5 \
+  Sources/YogaPower.swift \
   Sources/Models.swift \
   Sources/AutoGovernor.swift \
   Sources/CpuPowerEstimator.swift \

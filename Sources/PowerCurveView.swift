@@ -86,7 +86,7 @@ struct PowerCurveView: View {
             tip = "来自 X1E 内核硬件功率接口实测读数"
         case .x1ePhysicsModel:
             tip = store.cpuPower.batteryClamped
-                ? "基于 X1E-78-100 频点/12核忙率/温度物理模型估算（已按离电整机实测功耗自校验）"
+                ? "基于 X1E-78-100 频点/12核忙率/温度物理模型估算（已按整机功耗校验）"
                 : "基于 X1E-78-100 13档 OPP 频点、12核真实忙率与 SoC 温度漏电模型实时估算"
         case .demoSimulated:
             tip = "当前为演示模拟波形（--demo / X1E_DEMO_MODE=1）"
@@ -165,7 +165,7 @@ struct PowerCurveView: View {
                 )
             }
             .buttonStyle(.plain)
-            .help("离电时叠加电池端实测整机功耗虚线（外接电源时无放电数据）")
+            .help("优先使用 PLD SYS，无有效样本时仅离电可用电池放电功率")
         }
     }
 
@@ -312,7 +312,7 @@ struct PowerCurveView: View {
                 }
 
                 // 6. 底部时间轴起点/终点标注
-                let leftAxisLabel = store.selectedWindow == .oneMinute ? "-60s" : "-5m"
+                let leftAxisLabel = "-" + store.selectedWindow.shortTitle
                 context.draw(
                     Text(leftAxisLabel)
                         .font(.system(size: 8.5, weight: .medium))

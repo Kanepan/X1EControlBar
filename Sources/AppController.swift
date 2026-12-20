@@ -45,12 +45,17 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     private var thermal = ThermalTelemetry()
     private var cpuSnapshot = CpuLoadSnapshot()
     private var cpuPower = CpuPowerSnapshot()
-    private var isAutoQuietActive: Bool = true
+    private var isAutoQuietActive = false
+    private var mode = YogaMode.smart
+    private var capture: PowerCapture?
+    private var captureURL: URL?
+    private var policy = ""
+    private var lastSource: Bool?
     private var lastErrorMessage: String?
 
     private var autoEcThermalAssistEnabled: Bool {
         get {
-            if defaults.object(forKey: PrefKeys.autoEcThermalAssist) == nil { return true }
+            if defaults.object(forKey: PrefKeys.autoEcThermalAssist) == nil { return false }
             return defaults.bool(forKey: PrefKeys.autoEcThermalAssist)
         }
         set { defaults.set(newValue, forKey: PrefKeys.autoEcThermalAssist) }
@@ -85,7 +90,12 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         setupStatusItem()
         setupPopover()
         cpuSnapshot = bridge.isDemoMode ? bridge.makeDemoCpuLoadSnapshot() : cpuSampler.sample()
-        applySavedConfigIfNeededOnLaunch()
+        mode = YogaMode(rawValue: defaults.string(forKey: "yogaMode") ?? "") ?? .smart
+        if mode == .manual {
+            applySavedConfigIfNeededOnLaunch()
+        } else {
+            refreshAllTelemetry(recordPowerPoint: true)
+        }
         // 演示模式下预填充 25 秒历史点，打开界面立即可见流畅实时曲线
         if bridge.isDemoMode {
             seedDemoPowerHistory()
@@ -104,6 +114,9 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     /// 应用退出前清理临时 EC 增风覆盖，避免把 EC 遗留在 0x15 高转档
     func prepareForTermination() {
         cancelPendingWakeVerify()
+        _ = bridge.applyBatteryGPU(false)
+        lastSource = nil
+        finishCapture()
         cancelEcBoostOverlay(restoreHardware: true)
     }
 
@@ -155,6 +168,9 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
     @objc private func handleSystemWillSleep() {
         cancelPendingWakeVerify()
+        _ = bridge.applyBatteryGPU(false)
+        lastSource = nil
+        finishCapture()
         cancelEcBoostOverlay(restoreHardware: true)
         cpuSampler.reset()
         autoGovernor.resetToQuiet()
@@ -167,7 +183,8 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         autoGovernor.resetToQuiet()
         powerEstimator.resetSmoothing()
 
-        if autoRestoreOnLaunch {
+        bridge.resetPLD()
+        if mode == .manual && autoRestoreOnLaunch {
             restoreSavedThermalAndEc(verifyBatteryLimit: false)
             // 内核 PreSleep 会降至 710.4 MHz 且 PostWake 跳过 gov=0，醒后 +1.5s 与 +4.0s 双重复核确保万无一失
             for (idx, delay) in [1.5, 4.0].enumerated() {
@@ -189,14 +206,8 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
     }
 
     private func applySavedConfigIfNeededOnLaunch() {
-        if defaults.string(forKey: PrefKeys.savedThermalProfile) == nil {
-            defaults.set(ThermalProfilePreset.autoQuiet.rawValue, forKey: PrefKeys.savedThermalProfile)
-            if defaults.object(forKey: PrefKeys.savedEcFanMode) == nil {
-                defaults.set(Int(EcFanMode.quiet.rawValue), forKey: PrefKeys.savedEcFanMode)
-            }
-        }
         guard autoRestoreOnLaunch else {
-            syncInitialAutoStateFromDefaults()
+            isAutoQuietActive = false
             refreshAllTelemetry(recordPowerPoint: true)
             return
         }
@@ -222,11 +233,6 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         refreshAllTelemetry(recordPowerPoint: true)
     }
 
-    private func syncInitialAutoStateFromDefaults() {
-        let savedRaw = defaults.string(forKey: PrefKeys.savedThermalProfile)
-        isAutoQuietActive = (savedRaw == ThermalProfilePreset.autoQuiet.rawValue)
-    }
-
     private func restoreSavedThermalAndEc(verifyBatteryLimit: Bool) {
         let savedRaw = defaults.string(forKey: PrefKeys.savedThermalProfile)
         if let savedRaw = savedRaw, let profile = ThermalProfilePreset(rawValue: savedRaw) {
@@ -249,7 +255,8 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
             if let preset = BatteryLimitPreset(rawValue: savedLimitRaw),
                preset != .limit100,
                battery.limitStopSoc != preset.rawValue {
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    guard self?.mode == .manual else { return }
                     self?.bridge.applyBatteryLimitSilentlyIfPermitted(preset) {
                         self?.refreshAllTelemetry(recordPowerPoint: false)
                     }
@@ -353,7 +360,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
             backing: .buffered,
             defer: false
         )
-        panel.title = "Yoga Slim 7x · 实时监控 v1.4"
+        panel.title = "Yoga Slim 7x · 实时监控 v1.5"
         panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
         panel.isFloatingPanel = true
@@ -399,7 +406,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
         let header = NSMenuItem(
             title: String(
-                format: "Yoga Slim 7x v1.4 · CPU %.1fW · %d%% · %d RPM",
+                format: "Yoga Slim 7x v1.5 · CPU %.1fW · %d%% · %d RPM",
                 cpuPower.totalWatts, battery.percent, max(0, thermal.ecFanRpm)
             ),
             action: nil,
@@ -412,29 +419,31 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         let winTitle = store.isDetachedWindowOpen ? "收回独立悬浮窗" : "打开独立悬浮窗（实时盯盘）"
         contextMenu.addItem(makeContextItem(title: winTitle, action: #selector(ctxToggleDetachedWindow)))
 
-        let coolTitle = ecBoostOverlay == .manualQuickCool ? "⏹ 停止一键速冷" : "❄️ 一键速冷至静音停转"
-        let coolItem = makeContextItem(title: coolTitle, action: #selector(ctxToggleQuickCool))
-        coolItem.isEnabled = (thermal.ecModeRaw >= 0)
-        contextMenu.addItem(coolItem)
+        if mode == .manual {
+            let coolTitle = ecBoostOverlay == .manualQuickCool ? "⏹ 停止一键速冷" : "❄️ 一键速冷至静音停转"
+            let coolItem = makeContextItem(title: coolTitle, action: #selector(ctxToggleQuickCool))
+            coolItem.isEnabled = (thermal.ecModeRaw >= 0)
+            contextMenu.addItem(coolItem)
 
-        contextMenu.addItem(.separator())
+            contextMenu.addItem(.separator())
 
-        let matched = currentMatchedProfile()
-        for (idx, profile) in ThermalProfilePreset.allCases.enumerated() {
-            let item = makeContextItem(title: "模式：\(profile.shortTitle)", action: #selector(ctxSelectThermalProfile(_:)), tag: idx)
-            item.state = (matched == profile) ? .on : .off
-            contextMenu.addItem(item)
+            let matched = currentMatchedProfile()
+            for (idx, profile) in ThermalProfilePreset.allCases.enumerated() {
+                let item = makeContextItem(title: "模式：\(profile.shortTitle)", action: #selector(ctxSelectThermalProfile(_:)), tag: idx)
+                item.state = (matched == profile) ? .on : .off
+                contextMenu.addItem(item)
+            }
+
+            contextMenu.addItem(.separator())
+
+            for preset in BatteryLimitPreset.allCases {
+                let item = makeContextItem(title: "限充：\(preset.shortTitle)（\(preset.subtitle)）", action: #selector(ctxSelectBatteryPreset(_:)), tag: preset.rawValue)
+                item.state = (battery.limitStopSoc == preset.rawValue) ? .on : .off
+                contextMenu.addItem(item)
+            }
+
+            contextMenu.addItem(.separator())
         }
-
-        contextMenu.addItem(.separator())
-
-        for preset in BatteryLimitPreset.allCases {
-            let item = makeContextItem(title: "限充：\(preset.shortTitle)（\(preset.subtitle)）", action: #selector(ctxSelectBatteryPreset(_:)), tag: preset.rawValue)
-            item.state = (battery.limitStopSoc == preset.rawValue) ? .on : .off
-            contextMenu.addItem(item)
-        }
-
-        contextMenu.addItem(.separator())
         contextMenu.addItem(makeContextItem(title: "复制诊断快照", action: #selector(ctxCopySnapshot)))
         contextMenu.addItem(makeContextItem(title: "退出控制台", action: #selector(ctxQuitApp), keyEquivalent: "q"))
     }
@@ -486,7 +495,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
             }
         }
 
-        if evaluateEcBoostOverlayOneSecond(latestThermal: latestThermal) {
+        if mode == .manual && evaluateEcBoostOverlayOneSecond(latestThermal: latestThermal) {
             didChangeControl = true
         }
 
@@ -499,6 +508,8 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
             healCpuFreqIfNeeded()
         }
 
+        updatePolicy()
+        thermal.pld = bridge.nextPLD()
         // 1Hz 记录 CPU 实时功率样本入环形缓冲
         cpuPower = powerEstimator.recordSample(
             thermal: thermal,
@@ -507,6 +518,11 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
             isDemoMode: bridge.isDemoMode
         )
 
+        if capture != nil {
+            thermal.counters = bridge.captureCounters()
+            capture?.append(mode: mode, battery: battery, thermal: thermal, power: cpuPower)
+            if capture?.remaining == 0 { finishCapture() }
+        }
         updateStatusBarAppearance()
         if store.isUIVisible {
             pushStateToStore()
@@ -515,6 +531,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
 
     /// 兜底纠偏：自动模式下校核实际频点与目标挡位一致；固定极静模式下避免醒后被内核 PreSleep 卡死在 710MHz
     private func healCpuFreqIfNeeded() {
+        guard mode == .manual else { return }
         if isAutoQuietActive {
             if !autoGovernor.stage.matches(telemetry: thermal) {
                 _ = bridge.applyAutoStage(autoGovernor.stage)
@@ -626,7 +643,9 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         thermal = bridge.readThermalTelemetry()
         healCpuFreqIfNeeded()
 
+        updatePolicy()
         if recordPowerPoint {
+            thermal.pld = bridge.nextPLD()
             cpuPower = powerEstimator.recordSample(
                 thermal: thermal,
                 battery: battery,
@@ -643,11 +662,73 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         }
     }
 
+    func selectYogaMode(_ newMode: YogaMode) {
+        guard mode != newMode else { return }
+        cancelPendingWakeVerify()
+        cancelEcBoostOverlay(restoreHardware: true)
+        isAutoQuietActive = false
+        if mode == .smart {
+            policy = bridge.applyBatteryGPU(false)
+            if bridge.gpuNeedsRestore {
+                pushStateToStore()
+                return
+            }
+        }
+        mode = newMode
+        defaults.set(mode.rawValue, forKey: "yogaMode")
+        lastSource = nil
+        refreshAllTelemetry()
+    }
+
+    private func updatePolicy() {
+        guard mode == .smart else {
+            policy = mode == .manual ? "手动设置持续生效" : "不写入硬件"
+            return
+        }
+        let dc = battery.powerSourceKnown && !battery.externalConnected
+        guard lastSource != dc || (!dc && bridge.gpuNeedsRestore && tickCounter % 10 == 0) else { return }
+        lastSource = dc
+        policy = bridge.applyBatteryGPU(dc)
+    }
+
+    func capturePower(minutes: Int) {
+        if capture != nil {
+            finishCapture()
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Yoga-\(Int(Date().timeIntervalSince1970)).csv"
+        panel.begin { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            self.captureURL = url
+            self.capture = PowerCapture(minutes: minutes)
+            self.pushStateToStore()
+        }
+    }
+
+    private func finishCapture() {
+        guard let recording = capture, let url = captureURL else { return }
+        do {
+            try (recording.rows.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+            store.captureStatus = recording.summary
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            store.captureStatus = "CSV 保存失败"
+        }
+        capture = nil
+        captureURL = nil
+        store.recording = false
+    }
+
     private func currentMatchedProfile() -> ThermalProfilePreset? {
         isAutoQuietActive ? .autoQuiet : ThermalProfilePreset.match(telemetry: thermal)
     }
 
     private func pushStateToStore() {
+        store.mode = mode
+        store.policy = policy
+        store.recording = capture != nil
+        if let capture = capture { store.captureStatus = "还需采集 \(capture.remaining) 个样本" }
         store.battery = battery
         store.thermal = thermal
         store.cpuSnapshot = cpuSnapshot
@@ -692,6 +773,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         case .none: fanPrefix = ""
         }
         let fanText = thermal.ecFanRpm >= 0 ? "\(fanPrefix)\(thermal.ecFanRpm)" : "--"
+        let sysText = cpuPower.pld.map { String(format: "SYS %.1fW · ", $0.systemW) } ?? ""
         let cpuPowerText = String(format: "%.1fW", cpuPower.totalWatts)
         let currentSigned = formatSignedMa(battery.instantAmperageMa)
         let limitBadge = battery.isLimited ? "(\(battery.limitStopSoc)%)" : ""
@@ -703,7 +785,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
         case .compact:
             titleText = " \(battery.percent)%\(limitBadge) · \(tempText) · \(fanText)"
         case .withCpuPower:
-            titleText = " \(battery.percent)%\(limitBadge) · \(cpuPowerText) · \(tempText) · \(fanText)"
+            titleText = " \(battery.percent)%\(limitBadge) · \(sysText)CPU \(cpuPowerText) · \(tempText) · \(fanText)"
         case .withCurrent:
             titleText = " \(battery.percent)%\(limitBadge) \(currentSigned) · \(tempText) · \(fanText)"
         case .minimal:
@@ -839,6 +921,10 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate, NSMenu
             ok = bridge.setSysctlInt("debug.x1e_cpufreq_gov", value: Int32(-tag))
         } else {
             ok = bridge.setFixedCpuFreq(khz: Int32(tag))
+        }
+        if ok && mode == .smart {
+            lastSource = nil
+            defaults.set("manual", forKey: PrefKeys.savedThermalProfile)
         }
         lastErrorMessage = ok ? nil : "CPU 调频写入失败"
         refreshAllTelemetry(recordPowerPoint: false)
